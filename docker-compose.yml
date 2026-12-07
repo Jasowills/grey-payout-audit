@@ -1,0 +1,23 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: grey_audit_postgres
+    environment:
+      POSTGRES_USER: grey
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_DB: grey_payouts
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U grey -d grey_payouts"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  mock-provider:
+    build: ./services/mock-provider
+    container_name: grey_audit_mock_provider
+    ports:
+      - "4005:4005"
+    environment:
+      PORT: 4005
