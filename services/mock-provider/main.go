@@ -1,11 +1,12 @@
 package main
 
 import (
-	"crypto/rand"
+	cryptorand "crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
+	mathrand "math/rand"
 	"net/http"
 	"os"
 	"sync"
@@ -35,7 +36,7 @@ var (
 
 func randomRef() string {
 	b := make([]byte, 6)
-	_, _ = rand.Read(b)
+	_, _ = cryptorand.Read(b)
 	return "PRV-" + hex.EncodeToString(b)
 }
 
@@ -110,7 +111,7 @@ func main() {
 		mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
-		if rand.Float64() < cfg.FailRate504 {
+		if mathrand.Float64() < cfg.FailRate504 {
 			w.WriteHeader(http.StatusGatewayTimeout)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "Upstream banking rail gateway timeout"})
 			return
