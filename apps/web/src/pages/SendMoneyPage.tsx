@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../api/client';
 
 export function SendMoneyPage() {
@@ -10,6 +10,12 @@ export function SendMoneyPage() {
   const [quote, setQuote] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  // One idempotency key per send attempt: minted when the payload changes,
+  // reused across retries of the same attempt, cleared only on success so
+  // the next click is a new payment intent.
+  const attemptRef = useRef<{ key: string; fingerprint: string } | null>(null);
+  const sendingRef = useRef(false);
 
   const loadData = async () => {
     const [w, r, t] = await Promise.all([
@@ -51,23 +57,53 @@ export function SendMoneyPage() {
   const handleSend = async () => {
     setError(null);
     setSuccess(null);
-    if (!wallets[0] || !quote) return;
+    if (!wallets[0] || !quote || sendingRef.current) return;
+    const fingerprint = [wallets[0].id, recipientId, quote.quoteId].join('|');
+    if (!attemptRef.current || attemptRef.current.fingerprint !== fingerprint) {
+      attemptRef.current = { key: crypto.randomUUID(), fingerprint };
+    }
+    sendingRef.current = true;
+    setSending(true);
     try {
-      await apiFetch('/transfers', {
+      // Pricing (amount/fee/rate) is resolved server-side from the quote.
+      const res = await apiFetch('/transfers', {
         method: 'POST',
+        headers: { 'Idempotency-Key': attemptRef.current.key },
         body: JSON.stringify({
           senderWalletId: wallets[0].id,
           recipientId,
-          quoteId: quote.quoteId,
-          amount: Number(amount),
-          fee: quote.fee,
-          exchangeRate: quote.rate
+          quoteId: quote.quoteId
         })
       });
-      setSuccess('Transfer sent successfully!');
+      const status = res.transfer?.status;
+      if (!status || status === 'COMPLETED') {
+        attemptRef.current = null;
+        setSuccess('Transfer sent successfully!');
+      } else if (status === 'FAILED') {
+        attemptRef.current = null;
+        setError('Transfer failed and the amount was refunded.');
+      } else {
+        // PROCESSING/QUEUED: outcome unresolved. Keep the attempt so a
+        // retry replays this transfer instead of starting a new payment.
+        setSuccess('Transfer is processing…');
+      }
+    } catch (e: any) {
+      // Keep attemptRef: a manual retry reuses the same key, so the server
+      // returns the original transfer instead of paying twice.
+      setError(e.message);
+      sendingRef.current = false;
+      setSending(false);
+      return;
+    }
+    // Refresh separately: a refresh failure must not make a completed send
+    // look failed (which would invite a second payment under a new key).
+    try {
       await loadData();
     } catch (e: any) {
       setError(e.message);
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
     }
   };
 
@@ -133,9 +169,10 @@ export function SendMoneyPage() {
             <div>Recipient Gets: <strong>{quote.payoutAmount.toLocaleString()}</strong></div>
             <button
               onClick={handleSend}
-              style={{ marginTop: 12, width: '100%', padding: 12, background: '#0f172a', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer' }}
+              disabled={sending}
+              style={{ marginTop: 12, width: '100%', padding: 12, background: '#0f172a', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', opacity: sending ? 0.6 : 1 }}
             >
-              Confirm & Send
+              {sending ? 'Sending…' : 'Confirm & Send'}
             </button>
           </div>
         )}

@@ -29,7 +29,7 @@ func Connect() *sql.DB {
 	return conn
 }
 
-func MigrateAndSeed(db *sql.DB) {
+func Migrate(db *sql.DB) {
 	schema := `
 	CREATE TABLE IF NOT EXISTS users (
 		id UUID PRIMARY KEY,
@@ -54,9 +54,14 @@ func MigrateAndSeed(db *sql.DB) {
 
 	CREATE TABLE IF NOT EXISTS fx_quotes (
 		id UUID PRIMARY KEY,
+		user_id UUID REFERENCES users(id),
 		from_currency VARCHAR(3) NOT NULL,
 		to_currency VARCHAR(3) NOT NULL,
 		rate DOUBLE PRECISION NOT NULL,
+		amount DOUBLE PRECISION,
+		fee DOUBLE PRECISION,
+		payout_amount DOUBLE PRECISION,
+		consumed_at TIMESTAMPTZ,
 		expires_at TIMESTAMPTZ NOT NULL
 	);
 
@@ -71,6 +76,11 @@ func MigrateAndSeed(db *sql.DB) {
 		payout_amount DOUBLE PRECISION NOT NULL,
 		status VARCHAR(32) NOT NULL,
 		provider_ref TEXT,
+		idempotency_key TEXT,
+		request_hash TEXT,
+		provider_status TEXT,
+		dispatch_owner TEXT,
+		dispatch_lease_expires_at TIMESTAMPTZ,
 		created_at TIMESTAMPTZ DEFAULT NOW()
 	);`
 
@@ -78,6 +88,32 @@ func MigrateAndSeed(db *sql.DB) {
 		log.Fatalf("migration failed: %v", err)
 	}
 
+	// Idempotency columns/index for databases created before they existed
+	// (CREATE TABLE IF NOT EXISTS above is a no-op for those). Columns stay
+	// nullable for legacy rows; the service always writes them for new rows.
+	idempotencyMigration := `
+	ALTER TABLE transfers ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+	ALTER TABLE transfers ADD COLUMN IF NOT EXISTS request_hash TEXT;
+	ALTER TABLE transfers ADD COLUMN IF NOT EXISTS provider_status TEXT;
+	ALTER TABLE transfers ADD COLUMN IF NOT EXISTS dispatch_owner TEXT;
+	ALTER TABLE transfers ADD COLUMN IF NOT EXISTS dispatch_lease_expires_at TIMESTAMPTZ;
+	ALTER TABLE fx_quotes ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES users(id);
+	ALTER TABLE fx_quotes ADD COLUMN IF NOT EXISTS amount DOUBLE PRECISION;
+	ALTER TABLE fx_quotes ADD COLUMN IF NOT EXISTS fee DOUBLE PRECISION;
+	ALTER TABLE fx_quotes ADD COLUMN IF NOT EXISTS payout_amount DOUBLE PRECISION;
+	ALTER TABLE fx_quotes ADD COLUMN IF NOT EXISTS consumed_at TIMESTAMPTZ;
+	CREATE UNIQUE INDEX IF NOT EXISTS transfers_user_idempotency_key_uidx
+		ON transfers(user_id, idempotency_key);
+	CREATE INDEX IF NOT EXISTS transfers_dispatch_lease_idx
+		ON transfers(status, dispatch_lease_expires_at);`
+	if _, err := db.Exec(idempotencyMigration); err != nil {
+		log.Fatalf("idempotency migration failed: %v", err)
+	}
+}
+
+// SeedDemo inserts well-known local-development accounts. It must never run
+// in production: the seeded users have predictable IDs and funded wallets.
+func SeedDemo(db *sql.DB) {
 	seed := `
 	INSERT INTO users (id, email, full_name) VALUES
 		('11111111-1111-1111-1111-111111111111', 'ada@grey.co', 'Ada Okafor'),
@@ -97,4 +133,10 @@ func MigrateAndSeed(db *sql.DB) {
 	if _, err := db.Exec(seed); err != nil {
 		log.Fatalf("seed failed: %v", err)
 	}
+}
+
+// MigrateAndSeed is kept for local development and tests.
+func MigrateAndSeed(db *sql.DB) {
+	Migrate(db)
+	SeedDemo(db)
 }

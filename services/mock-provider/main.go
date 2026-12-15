@@ -32,6 +32,10 @@ var (
 	mu               sync.Mutex
 	providerCfg      = ProviderConfig{DelayMs: 150, FailRate504: 0.0}
 	processedPayouts = make(map[string]PayoutRecord)
+	// Dedupe by caller-supplied Reference (the transfer ID), mirroring a
+	// real provider that treats Reference as its idempotency key: a repeat
+	// call with the same Reference returns the original payout record.
+	processedByReference = make(map[string]PayoutRecord)
 )
 
 func randomRef() string {
@@ -75,6 +79,23 @@ func main() {
 		_ = json.NewEncoder(w).Encode(map[string]any{"count": len(list), "payouts": list})
 	})
 
+	mux.HandleFunc("GET /v1/payouts/{reference}", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		rec, ok := processedByReference[r.PathValue("reference")]
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "payout not found"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"providerRef": rec.ProviderRef,
+			"status":      rec.Status,
+			"reference":   rec.Reference,
+		})
+	})
+
 	mux.HandleFunc("POST /v1/payouts", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Reference     string  `json:"reference"`
@@ -91,10 +112,24 @@ func main() {
 		cfg := providerCfg
 		mu.Unlock()
 
+		writeExisting := func(rec PayoutRecord) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"providerRef": rec.ProviderRef,
+				"status":      "COMPLETED",
+			})
+		}
+
 		if cfg.DelayMs > 0 {
 			time.Sleep(time.Duration(cfg.DelayMs) * time.Millisecond)
 		}
 
+		mu.Lock()
+		if existing, ok := processedByReference[req.Reference]; ok && req.Reference != "" {
+			mu.Unlock()
+			writeExisting(existing)
+			return
+		}
 		ref := randomRef()
 		rec := PayoutRecord{
 			ProviderRef:   ref,
@@ -102,12 +137,13 @@ func main() {
 			Amount:        req.Amount,
 			Currency:      req.Currency,
 			AccountNumber: req.AccountNumber,
-			Status:        "QUEUED",
+			Status:        "COMPLETED",
 			CreatedAt:     time.Now().UTC().Format(time.RFC3339),
 		}
-
-		mu.Lock()
 		processedPayouts[ref] = rec
+		if req.Reference != "" {
+			processedByReference[req.Reference] = rec
+		}
 		mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
