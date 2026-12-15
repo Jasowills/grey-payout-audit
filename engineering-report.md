@@ -288,27 +288,9 @@ The final E2E smoke verified, among other things:
 
 ---
 
-## How to run locally
+## Running locally
 
-Prerequisites: Go, Node 20+, Docker.
-
-```bash
-docker compose up -d          # Postgres + mock payout provider
-cd apps/api
-# Configure AUTH_JWT_SECRET (or AUTH_JWKS_URL), PAYOUT_WEBHOOK_SECRET,
-# and set ALLOW_SEED_DATA=true only for the seeded local demo users.
-go run ./cmd/server
-
-cd apps/web
-npm install
-npm run dev
-```
-
-Notes for local runs:
-
-- The backend now rejects `/api/*` calls without a valid bearer token; there is no login screen yet, so API testing requires a JWT minted for a seeded/existing user UUID with your configured issuer/audience/secret or JWKS key.
-- The frontend still needs a registered token provider from the future login integration before browser calls will succeed.
-- The mock provider exposes test-only config/payout-list endpoints and must not be deployed as the real provider.
+See the [Local Setup section of the README](README.md#local-setup) for prerequisites, environment variables, demo-seeding notes, and test commands.
 
 ## Bottom line
 
